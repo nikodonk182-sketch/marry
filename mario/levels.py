@@ -44,6 +44,11 @@ LEVELS = (
 
 
 class Level:
+    @staticmethod
+    def coin_owner(index, player_count):
+        """Stable ownership for both loose coins and question-block rewards."""
+        return index % player_count
+
     def __init__(self, index):
         import pygame
 

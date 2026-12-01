@@ -10,7 +10,11 @@ from .levels import LEVELS, Level
 
 
 class World:
-    def __init__(self):
+    def __init__(self, player_count=1):
+        if type(player_count) is not int or player_count not in (1, 2):
+            raise ValueError("只支持单人或双人模式")
+        self.player_count = player_count
+        self.player_coins = [0] * player_count
         self.score = 0
         self.coins = 0
         self.lives = 3
@@ -21,22 +25,37 @@ class World:
 
     def enter_level(self, index):
         self.level = Level(index)
-        self.player = Player()
+        self.players = [Player(x=80.0 + i * 40) for i in range(self.player_count)]
         self.enemies = [Enemy(float(x * 32)) for x in self.level.spec.enemies]
         self.collected = set()
         self.used_blocks = set()
         self.used_shields = set()
-        self.checkpoint = False
+        self.checkpoints = [False] * self.player_count
+        self.finished = [False] * self.player_count
         self.remaining = 180.0
         self.elapsed = 0.0
         self.phase = "playing"
         self.stage_score = self.score
         self.stage_coins = self.coins
 
-    def jump(self):
-        self.player.jump_buffer = 0.12
+    @property
+    def player(self):
+        return self.players[0]
 
-    def add_coin(self):
+    @property
+    def checkpoint(self):
+        return self.checkpoints[0]
+
+    @checkpoint.setter
+    def checkpoint(self, value):
+        self.checkpoints[0] = value
+
+    def jump(self, index=0):
+        if not self.finished[index]:
+            self.players[index].jump_buffer = 0.12
+
+    def add_coin(self, index=0):
+        self.player_coins[index] += 1
         self.coins += 1
         self.score += 100
         if self.coins % 30 == 0:
@@ -44,14 +63,17 @@ class World:
             self.events.append("life")
         self.events.append("coin")
 
-    def die(self):
+    def _respawn(self, index):
+        spawn_x = self.level.checkpoint_x if self.checkpoints[index] else 80 + index * 40
+        self.players[index] = Player(x=float(spawn_x), invincible=2.0)
+
+    def die(self, index=0):
         self.lives -= 1
         self.events.append("hurt")
         if self.lives <= 0:
             self.phase = "game_over"
             return
-        self.player = Player(x=float(self.level.checkpoint_x if self.checkpoint else 80),
-                             invincible=2.0)
+        self._respawn(index)
         self.remaining = max(60.0, self.remaining)
 
     def advance(self):
@@ -62,61 +84,98 @@ class World:
         else:
             self.enter_level(self.level.index + 1)
 
-    def update(self, dt, direction=0, running=False):
+    def update(self, dt, direction=0, running=False, direction2=0, running2=False):
         if self.phase != "playing":
             return
         self.elapsed += dt
         self.remaining = max(0.0, self.remaining - dt)
-        previous_bottom = self.player.rect.bottom
-        hit = self.player.update(dt, direction, running, self.level.solids, self.level.width)
-        if hit is not None:
-            for i, block in enumerate(self.level.blocks):
-                if hit is block and i not in self.used_blocks:
-                    self.used_blocks.add(i)
-                    self.add_coin()
-        box = self.player.rect
-        for i, (x, y) in enumerate(self.level.coins):
-            if i not in self.collected and box.colliderect(pygame.Rect(x - 9, y - 12, 18, 24)):
-                self.collected.add(i)
-                self.add_coin()
-        for i, (x, y) in enumerate(self.level.shields):
-            if i not in self.used_shields and box.colliderect(pygame.Rect(x - 14, y - 14, 28, 28)):
-                self.used_shields.add(i)
-                self.player.shield = 12.0
-                self.score += 200
-                self.events.append("shield")
+        if self.remaining <= 0:
+            active = [i for i in range(self.player_count) if not self.finished[i]]
+            self.die(active[0])
+            if self.phase == "playing":
+                for index in active[1:]:
+                    self._respawn(index)
+            return
         for enemy in self.enemies:
             enemy.update(dt, self.level.solids)
-            if not enemy.alive or not box.colliderect(enemy.rect):
+
+        controls = ((direction, running), (direction2, running2))
+        for index, player in enumerate(self.players):
+            if self.finished[index]:
                 continue
-            stomp = self.player.vy > 0 and previous_bottom <= enemy.rect.top + 10
-            if stomp or self.player.shield > 0:
-                enemy.alive = False
-                self.score += 200
-                self.events.append("stomp")
-                if stomp:
-                    self.player.vy = -340.0
-                    self.player.y = float(enemy.rect.top - 32)
-                    self.player.jumps = 1
-            elif self.player.invincible <= 0:
-                self.die()
+            previous_bottom = player.rect.bottom
+            direction_i, running_i = controls[index]
+            hit = player.update(dt, direction_i, running_i, self.level.solids, self.level.width)
+            if hit is not None:
+                for i, block in enumerate(self.level.blocks):
+                    if (hit is block and i not in self.used_blocks
+                            and self.level.coin_owner(i, self.player_count) == index):
+                        self.used_blocks.add(i)
+                        self.add_coin(index)
+            box = player.rect
+            for i, (x, y) in enumerate(self.level.coins):
+                if (i not in self.collected
+                        and self.level.coin_owner(i, self.player_count) == index
+                        and box.colliderect(pygame.Rect(x - 9, y - 12, 18, 24))):
+                    self.collected.add(i)
+                    self.add_coin(index)
+            for i, (x, y) in enumerate(self.level.shields):
+                if i not in self.used_shields and box.colliderect(pygame.Rect(x - 14, y - 14, 28, 28)):
+                    self.used_shields.add(i)
+                    player.shield = 12.0
+                    self.score += 200
+                    self.events.append("shield")
+            died = False
+            for enemy in self.enemies:
+                if not enemy.alive or not box.colliderect(enemy.rect):
+                    continue
+                stomp = player.vy > 0 and previous_bottom <= enemy.rect.top + 10
+                if stomp or player.shield > 0:
+                    enemy.alive = False
+                    self.score += 200
+                    self.events.append("stomp")
+                    if stomp:
+                        player.vy = -340.0
+                        player.y = float(enemy.rect.top - 32)
+                        player.jumps = 1
+                elif player.invincible <= 0:
+                    self.die(index)
+                    died = True
+                    break
+            if self.phase == "game_over":
                 return
-        if self.player.y > 700 or self.remaining <= 0:
-            self.die()
-            return
-        if not self.checkpoint and self.player.x >= self.level.checkpoint_x:
-            self.checkpoint = True
-            self.events.append("checkpoint")
-        if self.player.x >= self.level.goal:
+            if died:
+                continue
+            if player.y > 700:
+                self.die(index)
+                if self.phase == "game_over":
+                    return
+                continue
+            if not self.checkpoints[index] and player.x >= self.level.checkpoint_x:
+                self.checkpoints[index] = True
+                self.events.append("checkpoint")
+            if player.x >= self.level.goal:
+                self.finished[index] = True
+                player.x = float(self.level.goal + index * 28)
+                player.y = GROUND - 32.0
+                player.vx = player.vy = 0.0
+                player.grounded = True
+                player.jumps = 0
+                player.jump_buffer = 0.0
+                self.events.append("finish")
+        if all(self.finished):
             self.score += int(self.remaining) * 10 + 1000
             self.phase = "clear"
             self.events.append("clear")
 
     def snapshot(self):
-        return {"version": 1, "level": self.level.index, "score": self.score,
+        return {"version": 2, "player_count": self.player_count,
+                "player_coins": list(self.player_coins), "level": self.level.index, "score": self.score,
                 "coins": self.coins, "lives": self.lives, "stage_score": self.stage_score,
                 "stage_coins": self.stage_coins, "remaining": self.remaining,
-                "elapsed": self.elapsed, "checkpoint": self.checkpoint, "phase": self.phase,
-                "player": asdict(self.player), "enemies": [asdict(e) for e in self.enemies],
+                "elapsed": self.elapsed, "checkpoints": list(self.checkpoints),
+                "finished": list(self.finished), "phase": self.phase,
+                "players": [asdict(p) for p in self.players],
+                "enemies": [asdict(e) for e in self.enemies],
                 "collected": sorted(self.collected), "used_blocks": sorted(self.used_blocks),
                 "used_shields": sorted(self.used_shields)}

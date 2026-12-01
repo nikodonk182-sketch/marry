@@ -24,11 +24,18 @@ def number(value, low, high, integer=False):
 
 
 def restore(data):
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2):
         raise SaveError("不支持此存档版本")
     try:
+        if data["version"] == 1:
+            # Migrate original single-player saves without rewriting the file.
+            data = dict(data)
+            data.update(version=2, player_count=1, players=[data.pop("player")],
+                        player_coins=[data["coins"]], checkpoints=[data.pop("checkpoint")],
+                        finished=[data["phase"] == "clear"])
         level = number(data["level"], 0, 2, True)
-        world = World()
+        player_count = number(data["player_count"], 1, 2, True)
+        world = World(player_count)
         world.enter_level(level)
         for key, low, high in (("score", 0, 100000000), ("coins", 0, 1000000),
                                ("lives", 1, 9), ("stage_score", 0, 100000000),
@@ -38,22 +45,42 @@ def restore(data):
             raise SaveError("存档进度不一致")
         world.remaining = number(data["remaining"], 0, 180)
         world.elapsed = number(data["elapsed"], 0, 10000000)
-        if type(data["checkpoint"]) is not bool or data["phase"] not in ("playing", "clear"):
+        if data["phase"] not in ("playing", "clear"):
             raise SaveError("存档状态错误")
-        world.checkpoint = data["checkpoint"]
         world.phase = data["phase"]
-        p = data["player"]
-        if not isinstance(p, dict) or set(p) != {f.name for f in fields(Player)}:
-            raise SaveError("角色数据不完整")
-        for key, lo, hi in (("x", 0, world.level.width - 24), ("y", -1000, 701),
-                            ("vx", -300, 300), ("vy", -600, 800),
-                            ("shield", 0, 12), ("invincible", 0, 2),
-                            ("coyote", 0, 0.1), ("jump_buffer", 0, 0.13)):
-            number(p[key], lo, hi)
-        number(p["jumps"], 0, 2, True)
-        if type(p["facing"]) is not int or p["facing"] not in (-1, 1) or type(p["grounded"]) is not bool:
-            raise SaveError("角色方向或落地状态错误")
-        world.player = Player(**p)
+        for key in ("checkpoints", "finished"):
+            values = data[key]
+            if (not isinstance(values, list) or len(values) != player_count
+                    or any(type(v) is not bool for v in values)):
+                raise SaveError("双人进度状态错误")
+            setattr(world, key, list(values))
+        if (world.phase == "clear") != all(world.finished):
+            raise SaveError("通关状态不一致")
+        counts = data["player_coins"]
+        if not isinstance(counts, list) or len(counts) != player_count:
+            raise SaveError("个人金币数据不完整")
+        for count in counts:
+            number(count, 0, 1000000, True)
+        if sum(counts) != world.coins:
+            raise SaveError("个人金币与总金币不一致")
+        world.player_coins = list(counts)
+        players = data["players"]
+        if not isinstance(players, list) or len(players) != player_count:
+            raise SaveError("角色数量错误")
+        for index, p in enumerate(players):
+            if not isinstance(p, dict) or set(p) != {f.name for f in fields(Player)}:
+                raise SaveError("角色数据不完整")
+            for key, lo, hi in (("x", 0, world.level.width - 24), ("y", -1000, 701),
+                                ("vx", -300, 300), ("vy", -600, 800),
+                                ("shield", 0, 12), ("invincible", 0, 2),
+                                ("coyote", 0, 0.1), ("jump_buffer", 0, 0.13)):
+                number(p[key], lo, hi)
+            number(p["jumps"], 0, 2, True)
+            if type(p["facing"]) is not int or p["facing"] not in (-1, 1) or type(p["grounded"]) is not bool:
+                raise SaveError("角色方向或落地状态错误")
+            if world.finished[index] and p["x"] < world.level.goal:
+                raise SaveError("终点位置与状态不一致")
+            world.players[index] = Player(**p)
         enemies = data["enemies"]
         if not isinstance(enemies, list) or len(enemies) != len(world.enemies):
             raise SaveError("敌人数据不完整")

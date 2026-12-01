@@ -166,6 +166,7 @@ class StorageTests(unittest.TestCase):
         self.world.used_shields.add(0)
         self.world.enemies[0].alive = False
         self.world.score, self.world.coins, self.world.lives = 950, 3, 2
+        self.world.player_coins[0] = 3
         self.world.player.shield = 9.0
         self.world.jump()
         for _ in range(20):
@@ -181,9 +182,9 @@ class StorageTests(unittest.TestCase):
     def test_invalid_saves(self):
         changes = (("version", True), ("version", 99), ("level", -1), ("level", 3),
                    ("score", float("nan")), ("score", True), ("lives", 0),
-                   ("remaining", float("inf")), ("checkpoint", 1),
+                   ("remaining", float("inf")), ("checkpoints", [1]),
                    ("phase", "victory"), ("enemies", []), ("collected", [999]),
-                   ("collected", [1, 1]), ("player", {}))
+                   ("collected", [1, 1]), ("players", [{}]))
         for key, value in changes:
             with self.subTest(key=key, value=value):
                 data = self.world.snapshot()
