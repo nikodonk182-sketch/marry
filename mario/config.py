@@ -1,0 +1,14 @@
+from pathlib import Path
+
+WIDTH, HEIGHT = 1024, 640
+TILE = 32
+GROUND = 544
+STEP = 1 / 120
+ROOT = Path(__file__).resolve().parent.parent
+SAVE_PATH = ROOT / "saves" / "slot1.json"
+SHOT_DIR = ROOT / "screenshots"
+
+SKY = (119, 200, 231)
+INK = (27, 46, 61)
+CREAM = (255, 245, 210)
+GOLD = (255, 203, 83)

@@ -1,0 +1,263 @@
+"""Original pixel sprites and scenery, drawn without external image files."""
+
+import math
+
+import pygame
+
+from .config import CREAM, GOLD, GROUND, HEIGHT, INK, TILE, WIDTH
+
+MARIO = (
+    "....RRRRR...", "...RRRRRRRR.", "...HHHSSK...", "..HSHSSSKSS.",
+    "..HSHHSSSKSS", "..HHSSSSKKK.", "....SSSSSS..", "...RRBRR....",
+    "..RRRBRBRRR.", ".RRRRBBBBRRR", ".SSRBYYBYBSS", ".SSSBBBBBSSS",
+    "...BBBBBBB..", "...BBB.BBB..", "..HHH...HHH.", ".HHHH...HHHH",
+)
+GOOMBA = (
+    "....HHHH....", "..HHHHHHHH..", ".HHHHHHHHHH.", "HHHWHHHHWHHH",
+    "HHHWKHHKWHHH", "HHHWKHHKWHHH", "HHHHHHHHHHHH", "..SSSSSSSS..",
+    "..SSSSSSSS..", "...SSSSSS...", "..KKK..KKK..", ".KKKK..KKKK.",
+)
+PALETTE = {"R": (222, 68, 61), "H": (100, 58, 44), "S": (255, 198, 140),
+           "K": INK, "B": (52, 100, 157), "Y": GOLD, "W": CREAM}
+
+
+def sprite(pattern, scale):
+    image = pygame.Surface((max(map(len, pattern)) * scale, len(pattern) * scale), pygame.SRCALPHA)
+    for y, row in enumerate(pattern):
+        for x, char in enumerate(row):
+            if char in PALETTE:
+                pygame.draw.rect(image, PALETTE[char], (x * scale, y * scale, scale, scale))
+    return image
+
+
+class Painter:
+    def __init__(self, screen):
+        self.screen = screen
+        self.fonts = {}
+        self.font_name = pygame.font.match_font("microsoftyahei,simhei,notosanscjksc,wenquanyizenhei,arial")
+        self.hero = sprite(MARIO, 2)
+        self.enemy = pygame.transform.scale(sprite(GOOMBA, 2), (28, 28))
+        self.large_hero = sprite(MARIO, 5)
+        self.buttons = []
+        self.sky_cache = {}
+
+    def text(self, value, pos, size=20, color=INK, center=False, bold=False):
+        key = size, bold
+        if key not in self.fonts:
+            self.fonts[key] = pygame.font.Font(self.font_name, size)
+            self.fonts[key].set_bold(bold)
+        image = self.fonts[key].render(str(value), True, color)
+        box = image.get_rect(center=pos) if center else image.get_rect(topleft=pos)
+        self.screen.blit(image, box)
+        return box
+
+    def panel(self, box, color=CREAM, border=INK, radius=14):
+        pygame.draw.rect(self.screen, (22, 43, 53), pygame.Rect(box).move(0, 5), border_radius=radius)
+        pygame.draw.rect(self.screen, color, box, border_radius=radius)
+        if border:
+            pygame.draw.rect(self.screen, border, box, width=2, border_radius=radius)
+
+    def button(self, label, box, action, primary=False):
+        hover = pygame.Rect(box).collidepoint(pygame.mouse.get_pos())
+        color = (244, 96, 70) if primary else (245, 233, 199)
+        if hover:
+            color = (255, 126, 89) if primary else (255, 247, 221)
+        self.panel(box, color, radius=8)
+        self.text(label, pygame.Rect(box).center, 21, CREAM if primary else INK, center=True, bold=True)
+        self.buttons.append((pygame.Rect(box), action))
+
+    def cloud(self, x, y, scale=1):
+        color = (255, 247, 226)
+        for dx, dy, w, h in ((0, 16, 92, 24), (18, 0, 32, 38), (45, 8, 32, 30)):
+            pygame.draw.rect(self.screen, color, (x + dx * scale, y + dy * scale, w * scale, h * scale))
+        pygame.draw.rect(self.screen, (225, 237, 218), (x + 8 * scale, y + 37 * scale, 76 * scale, 5 * scale))
+
+    def background(self, world, camera, t):
+        sky = world.level.spec.sky
+        if sky not in self.sky_cache:
+            gradient = pygame.Surface((WIDTH, HEIGHT))
+            for y in range(HEIGHT):
+                ratio = y / HEIGHT
+                color = tuple(min(255, int(c + (242 - c) * ratio * .34)) for c in sky)
+                pygame.draw.line(gradient, color, (0, y), (WIDTH, y))
+            self.sky_cache[sky] = gradient
+        self.screen.blit(self.sky_cache[sky], (0, 0))
+        if world.level.index == 2:
+            for i in range(34):
+                x = (i * 89 + 23 - camera * .08) % WIDTH
+                y = 104 + (i * 47) % 245
+                pygame.draw.rect(self.screen, CREAM, (x, y, 3, 3))
+        else:
+            pygame.draw.circle(self.screen, (255, 228, 159), (846, 170), 40)
+            pygame.draw.circle(self.screen, (255, 238, 185), (846, 170), 28)
+        for i in range(5):
+            x = (i * 280 + 50 - camera * .17) % 1400 - 180
+            self.cloud(x, 115 + (i % 3) * 50, .8 + (i % 2) * .35)
+        for layer, (color, speed, base, height) in enumerate((
+                ((102, 160, 149), .12, GROUND, 200), ((74, 136, 119), .25, GROUND + 20, 150))):
+            for i in range(-1, 7):
+                x = i * 280 - (camera * speed) % 280
+                points = [(x - 90, base), (x + 30, base - height * .6),
+                          (x + 65, base - height), (x + 110, base - height),
+                          (x + 160, base - height * .6), (x + 270, base)]
+                pygame.draw.polygon(self.screen, color, points)
+                pygame.draw.rect(self.screen, (126, 181, 151), (x + 74, base - height + 28, 7, 18))
+        for i in range(14):
+            x = i * 123 - camera * .5 % 123
+            pygame.draw.rect(self.screen, (51, 112, 92), (x, GROUND - 20, 65, 20))
+            pygame.draw.rect(self.screen, (51, 112, 92), (x + 15, GROUND - 32, 30, 15))
+
+    def tile(self, box, platform=False):
+        pygame.draw.rect(self.screen, (170, 100, 65), box)
+        pygame.draw.rect(self.screen, (112, 71, 51), box, width=2)
+        pygame.draw.line(self.screen, (214, 142, 87), (box.x + 3, box.y + 5), (box.right - 3, box.y + 5), 2)
+        if not platform:
+            pygame.draw.rect(self.screen, (65, 140, 86), (box.x, box.y, box.width, 9))
+            pygame.draw.line(self.screen, (160, 200, 98), (box.x, box.y + 1), (box.right, box.y + 1), 3)
+
+    def coin(self, x, y, t):
+        width = 5 + int(abs(math.sin(t * 4)) * 10)
+        box = pygame.Rect(x - width // 2, y - 11, width, 22)
+        pygame.draw.ellipse(self.screen, (169, 111, 39), box.move(1, 2))
+        pygame.draw.ellipse(self.screen, GOLD, box)
+        if width > 8:
+            pygame.draw.line(self.screen, (255, 242, 164), (x - 2, y - 7), (x - 2, y + 5), 2)
+
+    def flag(self, x, y, active, small=False):
+        height = 95 if small else 210
+        pygame.draw.rect(self.screen, CREAM, (x, y - height, 5, height))
+        pygame.draw.circle(self.screen, GOLD, (int(x + 2), y - height), 6)
+        color = (234, 87, 66) if active else (116, 145, 153)
+        pygame.draw.polygon(self.screen, color, [(x + 5, y - height + 8),
+                            (x + 53, y - height + 8), (x + 42, y - height + 25),
+                            (x + 53, y - height + 43), (x + 5, y - height + 43)])
+
+    def scene(self, world, camera, t):
+        self.background(world, camera, t)
+        left, right = camera - TILE, camera + WIDTH + TILE
+        for solid in world.level.solids:
+            if solid in world.level.blocks or solid.right < left or solid.left > right:
+                continue
+            for x in range(solid.left, solid.right, TILE):
+                for y in range(solid.top, solid.bottom, TILE):
+                    box = pygame.Rect(x - camera, y, TILE, TILE)
+                    self.tile(box, platform=solid.top != GROUND or y > GROUND)
+        for i, block in enumerate(world.level.blocks):
+            box = block.move(-camera, 0)
+            used = i in world.used_blocks
+            pygame.draw.rect(self.screen, (142, 111, 82) if used else GOLD, box)
+            pygame.draw.rect(self.screen, (121, 78, 47), box, width=3)
+            if not used:
+                self.text("?", box.center, 25, INK, center=True, bold=True)
+            else:
+                for dx in (6, 25):
+                    pygame.draw.circle(self.screen, (97, 78, 65), (box.x + dx, box.y + 6), 2)
+        for i, (x, y) in enumerate(world.level.coins):
+            if i not in world.collected and left < x < right:
+                self.coin(x - camera, y + math.sin(t * 3 + i) * 3, t + i)
+        for i, (x, y) in enumerate(world.level.shields):
+            if i not in world.used_shields and left < x < right:
+                x, y = int(x - camera), int(y + math.sin(t * 3) * 4)
+                pygame.draw.circle(self.screen, (171, 236, 225), (x, y), 16, 2)
+                pygame.draw.polygon(self.screen, (70, 193, 192),
+                                    [(x - 9, y - 9), (x + 9, y - 9), (x + 8, y + 3),
+                                     (x, y + 12), (x - 8, y + 3)])
+                pygame.draw.line(self.screen, CREAM, (x, y - 5), (x, y + 6), 3)
+        self.flag(world.level.checkpoint_x - camera, GROUND, world.checkpoint, small=True)
+        self.flag(world.level.goal - camera + 24, GROUND, True)
+        castle_x = int(world.level.width - 100 - camera)
+        pygame.draw.rect(self.screen, (220, 193, 156), (castle_x, GROUND - 96, 96, 96))
+        for i in range(3):
+            pygame.draw.rect(self.screen, (220, 193, 156), (castle_x + i * 34, GROUND - 114, 24, 20))
+        pygame.draw.rect(self.screen, INK, (castle_x + 36, GROUND - 44, 27, 44))
+        for enemy in world.enemies:
+            if enemy.alive and left < enemy.x < right:
+                image = self.enemy if enemy.vx < 0 else pygame.transform.flip(self.enemy, True, False)
+                self.screen.blit(image, (round(enemy.x - camera), round(enemy.y)))
+        p = world.player
+        if p.shield > 0:
+            pygame.draw.circle(self.screen, (148, 248, 225), (int(p.x - camera + 12), int(p.y + 16)), 25, 2)
+        if not p.invincible or int(t * 12) % 2 == 0:
+            image = self.hero if p.facing > 0 else pygame.transform.flip(self.hero, True, False)
+            self.screen.blit(image, (round(p.x - camera), round(p.y)))
+
+    def hud(self, world, muted):
+        self.panel((24, 18, WIDTH - 48, 72), INK, border=None, radius=12)
+        muted_label = "静音" if muted else "音效开"
+        for label, value, x, color in (("SCORE / 得分", f"{world.score:06d}", 46, CREAM),
+                                       ("COINS / 金币", f"{world.coins:02d}", 222, GOLD),
+                                       ("WORLD / 关卡", f"0{world.level.index + 1} / 03", 400, CREAM),
+                                       ("TIME / 时间", f"{int(world.remaining):03d}", 585, GOLD),
+                                       ("LIVES / 生命", f"× {world.lives}", 770, (255, 160, 128))):
+            self.text(label, (x, 27), 12, (163, 191, 195))
+            self.text(value, (x, 45), 25, color, bold=True)
+        self.text(muted_label, (922, 48), 13, (163, 191, 195))
+        if world.player.shield > 0:
+            self.panel((28, 102, 180, 34), INK, border=None, radius=6)
+            self.text(f"护盾  {world.player.shield:04.1f}s", (42, 106), 17, (148, 248, 225))
+        pygame.draw.rect(self.screen, INK, (0, HEIGHT - 46, WIDTH, 46))
+        self.text("← → / AD 移动    空格 二段跳    Shift 奔跑    P 暂停", (26, HEIGHT - 32), 15, CREAM)
+        self.text("F5 存档   F9 读档   F12 截图   M 音效", (650, HEIGHT - 32), 15, GOLD)
+        progress = min(1, max(0, world.player.x / world.level.goal))
+        pygame.draw.rect(self.screen, (48, 77, 83), (24, HEIGHT - 50, WIDTH - 48, 3))
+        pygame.draw.rect(self.screen, GOLD, (24, HEIGHT - 50, int((WIDTH - 48) * progress), 3))
+
+    def menu(self, world, t, muted):
+        self.scene(world, 0, t)
+        self.hud(world, muted)
+        self.panel((48, 120, 568, 385), CREAM, radius=14)
+        self.text("PYTHON  /  PLATFORM ADVENTURE", (78, 146), 16, (116, 99, 76), bold=True)
+        self.text("超级玛丽", (72, 176), 76, INK, bold=True)
+        self.text("像素冒险  /  PIXEL ODYSSEY", (80, 271), 21, (176, 80, 53), bold=True)
+        self.text("越过山丘，收集金币。下一面旗帜等着你。", (80, 315), 19, INK)
+        self.button("开始冒险  →", (80, 364, 240, 54), "start", True)
+        self.button("继续存档", (338, 364, 240, 54), "load")
+        self.button("玩法说明", (80, 438, 240, 40), "help")
+        self.button("退出游戏", (338, 438, 240, 40), "quit")
+        self.panel((715, 137, 252, 106), INK, border=None, radius=10)
+        self.text("3 个世界 · 1 场冒险", (841, 165), 20, GOLD, center=True, bold=True)
+        self.text("存档 / 截图 / 二段跳 / 护盾", (841, 205), 15, CREAM, center=True)
+        self.screen.blit(self.large_hero, (784, GROUND - 80))
+        self.flag(900, GROUND, True)
+
+    def overlay(self, title, subtitle):
+        tint = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        tint.fill((13, 30, 43, 165))
+        self.screen.blit(tint, (0, 0))
+        self.panel((212, 137, 600, 376), CREAM, radius=16)
+        self.text(title, (WIDTH // 2, 191), 42, INK, center=True, bold=True)
+        self.text(subtitle, (WIDTH // 2, 244), 18, (115, 99, 81), center=True)
+
+    def modal(self, mode, world):
+        if mode == "help":
+            self.overlay("冒险指南", "跳得更远，记得在出发前保存")
+            for i, line in enumerate(("方向键 / AD 移动 · Shift 加速奔跑", "空格 / W / ↑ 跳跃，再按一次二段跳",
+                                       "踩扁蘑菇怪，顶问号砖块，拾取青色护盾",
+                                       "F5 存档 · F9 读档 · F12 截图 · M 音效",
+                                       "红旗记录重生点，每 30 枚金币奖励 1 条生命")):
+                self.text(line, (WIDTH // 2, 288 + i * 30), 18, INK, center=True)
+            self.button("知道了 / Esc", (362, 453, 300, 40), "back", True)
+        elif mode == "paused":
+            self.overlay("休息一下", "进度已暂停 · 读档后也会先停在这里")
+            self.button("继续冒险 / P", (260, 290, 504, 48), "resume", True)
+            self.button("保存进度 / F5", (260, 355, 240, 48), "save")
+            self.button("读取存档 / F9", (524, 355, 240, 48), "load")
+            self.button("返回标题", (260, 425, 240, 48), "menu")
+            self.button("玩法说明", (524, 425, 240, 48), "help")
+        elif world.phase == "clear":
+            self.overlay("关卡完成！", f"{world.level.spec.name}   ·   当前得分 {world.score:06d}")
+            self.text("时间奖励已计入得分，准备迎接下一段旅程。", (512, 302), 20, INK, center=True)
+            label = "查看冒险成果 / Enter" if world.level.index == 2 else "前往下一关 / Enter"
+            self.button(label, (290, 355, 444, 54), "advance", True)
+            self.button("保存进度 / F5", (362, 435, 300, 40), "save")
+        elif world.phase in ("game_over", "victory"):
+            won = world.phase == "victory"
+            self.overlay("冒险成功！" if won else "再试一次吧", "三座世界都留下了你的足迹" if won else "每次起跳，都是新的开始")
+            self.text(f"得分 {world.score:06d}     金币 {world.coins:02d}", (512, 302), 25, (176, 80, 53), center=True, bold=True)
+            self.button("重新冒险 / Enter", (290, 355, 444, 54), "start", True)
+            self.button("返回标题", (362, 435, 300, 40), "menu")
+
+    def toast(self, message):
+        box = (232, 100, 560, 42)
+        self.panel(box, INK, border=None, radius=8)
+        self.text(message, (512, 121), 17, CREAM, center=True)
