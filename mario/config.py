@@ -5,7 +5,10 @@ TILE = 32
 GROUND = 544
 STEP = 1 / 120
 ROOT = Path(__file__).resolve().parent.parent
-SAVE_PATH = ROOT / "saves" / "slot1.json"
+SAVE_DIR = ROOT / "saves"
+SAVE_SLOTS = 3
+SAVE_PATH = SAVE_DIR / "slot1.json"
+PROFILE_PATH = SAVE_DIR / "profile.json"
 SHOT_DIR = ROOT / "screenshots"
 
 SKY = (119, 200, 231)
