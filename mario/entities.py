@@ -1,8 +1,9 @@
+import math
 from dataclasses import dataclass
 
 import pygame
 
-from .config import GROUND
+from .config import GROUND, HEIGHT
 
 
 @dataclass
@@ -85,6 +86,13 @@ class Enemy:
     y: float = GROUND - 28.0
     vx: float = -53.0
     alive: bool = True
+    kind: str = "walker"
+    vy: float = 0.0
+    base_y: float = GROUND - 28.0
+    phase: float = 0.0
+    jump_timer: float = 1.6
+    patrol_min: float = 0.0
+    patrol_max: float = 0.0
 
     @property
     def rect(self):
@@ -93,10 +101,71 @@ class Enemy:
     def update(self, dt, solids):
         if not self.alive:
             return
+        if self.kind == "hopper":
+            self._hop(dt, solids)
+        elif self.kind == "flyer":
+            self._fly(dt, solids)
+        else:
+            self._patrol_ground(solids)
+            self.x += self.vx * dt
+
+    def _patrol_ground(self, solids):
         probe = pygame.Rect(round(self.x + (30 if self.vx > 0 else -3)),
                             round(self.y + 29), 2, 4)
         wall = self.rect.move(3 if self.vx > 0 else -3, 0)
         if not any(probe.colliderect(s) for s in solids) or any(
                 wall.colliderect(s) for s in solids):
             self.vx *= -1
-        self.x += self.vx * dt
+
+    def _hop(self, dt, solids):
+        box = self.rect
+        grounded = self.vy >= 0 and any(
+            box.bottom == s.top and box.move(0, 1).colliderect(s) for s in solids)
+        if grounded:
+            self._patrol_ground(solids)
+            self.jump_timer -= dt
+            if self.jump_timer <= 0:
+                self.vy = -420.0
+                self.jump_timer = 1.8
+        self._move_horizontal(self.x + self.vx * dt, solids)
+        self.vy = min(780, self.vy + 1450 * dt)
+        self.y += self.vy * dt
+        box = self.rect
+        # Snap to a surface even if rounded coordinates are only touching.
+        if self.vy >= 0:
+            floors = [s.top for s in solids if box.move(0, 1).colliderect(s)]
+            if floors:
+                self.y = float(min(floors) - box.height)
+                self.vy = 0.0
+        else:
+            ceilings = [s.bottom for s in solids if box.colliderect(s)]
+            if ceilings:
+                self.y = float(max(ceilings))
+                self.vy = 0.0
+        if self.y > HEIGHT:
+            self.y = float(HEIGHT)
+            self.alive = False
+
+    def _move_horizontal(self, x, solids):
+        box = self.rect
+        box.x = round(x)
+        walls = [s for s in solids if box.colliderect(s)]
+        if walls:
+            if self.vx > 0:
+                box.right = min(s.left for s in walls)
+            else:
+                box.left = max(s.right for s in walls)
+            x = float(box.x)
+            self.vx *= -1
+        self.x = x
+        return bool(walls)
+
+    def _fly(self, dt, solids):
+        self.phase += dt * 3.0
+        self.y = self.base_y + math.sin(self.phase) * 26.0
+        x = self.x + self.vx * dt
+        bounded = max(self.patrol_min, min(self.patrol_max, x))
+        hit_wall = self._move_horizontal(bounded, solids)
+        self.x = max(self.patrol_min, min(self.patrol_max, self.x))
+        if x != bounded and not hit_wall:
+            self.vx *= -1

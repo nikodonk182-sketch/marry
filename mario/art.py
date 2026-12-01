@@ -5,6 +5,7 @@ import math
 import pygame
 
 from .config import CREAM, GOLD, GROUND, HEIGHT, INK, PLAYER_COLORS, RESCUE_SECONDS, TILE, WIDTH
+from .levels import LEVELS
 
 MARIO = (
     "....RRRRR...", "...RRRRRRRR.", "...HHHSSK...", "..HSHSSSKSS.",
@@ -17,8 +18,33 @@ GOOMBA = (
     "HHHWKHHKWHHH", "HHHWKHHKWHHH", "HHHHHHHHHHHH", "..SSSSSSSS..",
     "..SSSSSSSS..", "...SSSSSS...", "..KKK..KKK..", ".KKKK..KKKK.",
 )
+HOPPER = (
+    "...KK...KK....", "..KLLK.KLLK...", "..KLTTKTTLK...", ".KLLTTTTTTTK..",
+    "KTWWWTTWWTTK..", "KTKWWTTKWTTK..", "KTKWWTTKWTTK..", ".KTTTTTTTTK...",
+    "..KKTTTKKK....", "....KSSK......", "...KSSK.......", "....KSSK......",
+    "...KSSK.......", "..KKKKKKK.....",
+)
+FLYER = (
+    (
+        "KK..........KK", "KWK........KWK", "KWWK.KKKK.KWWK", ".KWWKVVVVKWWK.",
+        ".KLKVRRRRVKLK.", "..KVRWWRWWK...", "...VRKWRKWRK..", "...KRRRRRVK...",
+        "....KVVVVK....", ".....K..K.....", "..............", "..............",
+        "..............", "..............",
+    ),
+    (
+        "..............", "..............", ".....KKKK.....", "....KVVVVK....",
+        "...KVRRRRVK...", ".KKVRWWRWWKK..", "KWWVRKWRKWRLKK", "KWWKRRRRRVKWWK",
+        ".KLLKVVVVKWWK.", "..KK.K..K.KK..", "..............", "..............",
+        "..............", "..............",
+    ),
+)
+LOCK = (".KKKK.", "KK..KK", "KK..KK", "KKKKKK", "KKGGKK", "KKKGKK", "KKKKKK")
+TROPHY = ("GGGGGGGGG", "G.GGGGG.G", ".GGGGGGG.", "...GGG...", "....G....", "...GGG...")
 PALETTE = {"R": (222, 68, 61), "H": (100, 58, 44), "S": (255, 198, 140),
            "K": INK, "B": (52, 100, 157), "Y": GOLD, "W": CREAM}
+SAND = (245, 233, 199)
+MUTED_INK = (105, 89, 71)
+RUST = (154, 66, 48)
 
 
 def sprite(pattern, scale, palette=None):
@@ -31,6 +57,11 @@ def sprite(pattern, scale, palette=None):
     return image
 
 
+def format_elapsed(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes:02d}:{seconds:02d}"
+
+
 class Painter:
     def __init__(self, screen):
         self.screen = screen
@@ -40,9 +71,19 @@ class Painter:
         blue_palette = dict(PALETTE, R=(54, 161, 218), B=(40, 75, 125))
         self.heroes = (self.hero, sprite(MARIO, 2, blue_palette))
         self.enemy = pygame.transform.scale(sprite(GOOMBA, 2), (28, 28))
+        hopper_palette = dict(PALETTE, T=(55, 149, 112), L=(158, 214, 132), S=(160, 216, 207))
+        flyer_palette = dict(PALETTE, V=(118, 63, 148), R=(202, 68, 112), L=(192, 146, 216))
+        self.enemy_sprites = {
+            "walker": (self.enemy,),
+            "hopper": (sprite(HOPPER, 2, hopper_palette),),
+            "flyer": tuple(sprite(frame, 2, flyer_palette) for frame in FLYER),
+        }
+        self.lock_icon = sprite(LOCK, 2, {"K": MUTED_INK, "G": SAND})
+        self.trophy_icon = sprite(TROPHY, 2, {"G": (140, 83, 22)})
         self.large_hero = sprite(MARIO, 5)
         self.large_hero2 = sprite(MARIO, 5, blue_palette)
         self.buttons = []
+        self.mouse_pos = None
         self.sky_cache = {}
 
     def text(self, value, pos, size=20, color=INK, center=False, bold=False):
@@ -61,14 +102,20 @@ class Painter:
         if border:
             pygame.draw.rect(self.screen, border, box, width=2, border_radius=radius)
 
-    def button(self, label, box, action, primary=False):
-        hover = pygame.Rect(box).collidepoint(pygame.mouse.get_pos())
-        color = (244, 96, 70) if primary else (245, 233, 199)
-        if hover:
-            color = (255, 126, 89) if primary else (255, 247, 221)
+    def button(self, label, box, action, primary=False, enabled=True):
+        mouse = pygame.mouse.get_pos() if self.mouse_pos is None else self.mouse_pos
+        hover = pygame.Rect(box).collidepoint(mouse)
+        color = (221, 74, 59) if primary else SAND
+        text_color = CREAM if primary else INK
+        if not enabled:
+            color = (232, 224, 199)
+            text_color = MUTED_INK
+        elif hover:
+            color = (228, 84, 62) if primary else (255, 247, 221)
         self.panel(box, color, radius=8)
-        self.text(label, pygame.Rect(box).center, 21, CREAM if primary else INK, center=True, bold=True)
-        self.buttons.append((pygame.Rect(box), action))
+        self.text(label, pygame.Rect(box).center, 21, text_color, center=True, bold=True)
+        if enabled:
+            self.buttons.append((pygame.Rect(box), action))
 
     def cloud(self, x, y, scale=1):
         color = (255, 247, 226)
@@ -141,7 +188,7 @@ class Painter:
                             (x + 53, y - height + 8), (x + 42, y - height + 25),
                             (x + 53, y - height + 43), (x + 5, y - height + 43)])
 
-    def scene(self, world, camera, t, focus=0):
+    def scene(self, world, camera, t, focus=0, particles=None, show_mechanism=True):
         self.background(world, camera, t)
         left, right = camera - TILE, camera + self.screen.get_width() + TILE
         for solid in world.level.solids:
@@ -151,7 +198,8 @@ class Painter:
                 for y in range(solid.top, solid.bottom, TILE):
                     box = pygame.Rect(x - camera, y, TILE, TILE)
                     self.tile(box, platform=solid.top != GROUND or y > GROUND)
-        self.mechanism(world, camera)
+        if show_mechanism:
+            self.mechanism(world, camera)
         for i, block in enumerate(world.level.blocks):
             box = block.move(-camera, 0)
             used = i in world.used_blocks
@@ -187,7 +235,10 @@ class Painter:
         pygame.draw.rect(self.screen, INK, (castle_x + 36, GROUND - 44, 27, 44))
         for enemy in world.enemies:
             if enemy.alive and left < enemy.x < right:
-                image = self.enemy if enemy.vx < 0 else pygame.transform.flip(self.enemy, True, False)
+                frames = self.enemy_sprites[enemy.kind]
+                image = frames[int(t * 8 + enemy.phase) % len(frames)]
+                if enemy.vx >= 0:
+                    image = pygame.transform.flip(image, True, False)
                 self.screen.blit(image, (round(enemy.x - camera), round(enemy.y)))
         for index, p in enumerate(world.players):
             if p.shield > 0:
@@ -213,6 +264,12 @@ class Painter:
                     pygame.draw.rect(self.screen, INK, bar)
                     pygame.draw.rect(self.screen, (115, 232, 173),
                                      (bar.x, bar.y, int(bar.width * world.rescue_progress[index] / RESCUE_SECONDS), bar.height))
+        if particles is not None:
+            for particle in particles:
+                if left <= particle.x <= right:
+                    box = pygame.Rect(round(particle.x - camera), round(particle.y),
+                                      particle.size, particle.size)
+                    pygame.draw.rect(self.screen, particle.color, box)
 
     def mechanism(self, world, camera):
         gate = world.gate
@@ -292,65 +349,180 @@ class Painter:
             pygame.draw.rect(self.screen, PLAYER_COLORS[index], (x, HEIGHT - 50, int(bar_width * progress), 3))
 
     def menu(self, world, t, muted):
-        self.scene(world, 0, t)
-        self.hud(world, muted, show_player_hints=False)
-        self.panel((48, 120, 568, 385), CREAM, radius=14)
-        self.text("PYTHON  /  PLATFORM ADVENTURE", (78, 146), 16, (116, 99, 76), bold=True)
-        self.text("超级玛丽", (72, 176), 76, INK, bold=True)
-        self.text("像素冒险  /  PIXEL ODYSSEY", (80, 271), 21, (176, 80, 53), bold=True)
-        self.text("并肩冒险，各拾其色。一起抵达下一面旗帜。", (80, 315), 19, INK)
-        self.button("双人合作  →", (80, 364, 240, 54), "start_coop", True)
-        self.button("单人冒险", (338, 364, 240, 54), "start")
-        self.button("继续存档", (80, 438, 156, 40), "load")
-        self.button("玩法说明", (251, 438, 156, 40), "help")
-        self.button("退出游戏", (422, 438, 156, 40), "quit")
-        self.panel((715, 137, 252, 106), INK, border=None, radius=10)
-        self.text("2 位玩家 · 3 个世界", (841, 165), 20, GOLD, center=True, bold=True)
-        self.text("协作机关 / 队友救援 / 专属金币", (841, 205), 14, CREAM, center=True)
-        self.screen.blit(self.large_hero, (748, GROUND - 80))
-        self.screen.blit(self.large_hero2, (824, GROUND - 80))
-        self.flag(934, GROUND, True)
+        self.scene(world, 0, t, show_mechanism=False)
+        self.panel((56, 112, 552, 344), CREAM, radius=14)
+        self.text("超级玛丽", (92, 144), 76, INK, bold=True)
+        self.button("双人合作  →", (92, 250, 232, 54), "start_coop", True)
+        self.button("单人冒险", (340, 250, 232, 54), "start")
+        self.button("选择关卡", (92, 320, 150, 42), "levels")
+        self.button("存档管理", (257, 320, 150, 42), "slots")
+        self.button("排行榜", (422, 320, 150, 42), "leaderboard")
+        self.button("玩法说明", (92, 378, 232, 42), "help")
+        self.button("退出游戏", (340, 378, 232, 42), "quit")
+        self.screen.blit(self.large_hero, (736, GROUND - 80))
+        self.screen.blit(self.large_hero2, (814, GROUND - 80))
+        self.flag(926, GROUND, True)
 
-    def overlay(self, title, subtitle):
+    def overlay(self, title, subtitle=None, width=600, height=376):
         tint = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         tint.fill((13, 30, 43, 165))
         self.screen.blit(tint, (0, 0))
-        self.panel((212, 137, 600, 376), CREAM, radius=16)
-        self.text(title, (WIDTH // 2, 191), 42, INK, center=True, bold=True)
-        self.text(subtitle, (WIDTH // 2, 244), 18, (115, 99, 81), center=True)
+        box = pygame.Rect(0, 0, width, height)
+        box.center = (WIDTH // 2, HEIGHT // 2)
+        self.panel(box, CREAM, radius=16)
+        self.text(title, (box.centerx, box.y + 50), 42, INK, center=True, bold=True)
+        if subtitle:
+            self.text(subtitle, (box.centerx, box.y + 95), 18, MUTED_INK, center=True)
 
-    def modal(self, mode, world):
+    def mode_tabs(self, labels, action, active):
+        for count, label, x in zip((2, 1), labels, (328, 520)):
+            self.button(label, (x, 174, 176, 40), f"{action}:{count}", primary=count == active)
+
+    def level_select(self, players, unlocked_level):
+        self.overlay("选择关卡", width=840, height=460)
+        self.mode_tabs(("双人合作", "单人冒险"), "select_mode", players)
+        for index, level in enumerate(LEVELS):
+            x = 118 + index * 268
+            center = x + 126
+            unlocked = index <= unlocked_level
+            self.panel((x, 240, 252, 215), (255, 249, 226) if unlocked else SAND, radius=10)
+            pygame.draw.rect(self.screen, level.sky, (x + 12, 253, 228, 8), border_radius=4)
+            self.text(level.name, (center, 294), 24, INK, center=True, bold=True)
+            for offset, kind, label, count in (
+                (-74, "walker", "巡逻", len(level.enemies)),
+                (0, "hopper", "跳跃", sum(e[1] == "hopper" for e in level.special_enemies)),
+                (74, "flyer", "飞行", sum(e[1] == "flyer" for e in level.special_enemies)),
+            ):
+                image = self.enemy_sprites[kind][0]
+                self.screen.blit(image, image.get_rect(center=(center + offset, 344)))
+                self.text(f"{label} {count}", (center + offset, 376), 15, INK, center=True)
+            if unlocked:
+                self.button("进入关卡", (x + 24, 406, 204, 35), f"start_level:{index}", True)
+            else:
+                self.screen.blit(self.lock_icon, (center - 49, 416))
+                self.text("未解锁", (center + 8, 423), 19, MUTED_INK, center=True, bold=True)
+                self.buttons.append((pygame.Rect(x, 240, 252, 215), f"start_level:{index}"))
+        self.button("返回 / Esc", (406, 488, 212, 38), "back")
+
+    def slot_manager(self, summaries, active_slot, can_save):
+        self.overlay("存档管理", "F5 / F9 使用当前槽位", width=840, height=460)
+        for index, slot in enumerate(summaries):
+            number = slot["slot"]
+            y = 215 + index * 87
+            active = number == active_slot
+            self.panel((118, y, 788, 73), (255, 249, 226), GOLD if active else INK, radius=9)
+            self.text(f"槽位 {number}", (140, y + 12), 21, INK, bold=True)
+            if active:
+                pygame.draw.rect(self.screen, GOLD, (137, y + 42, 81, 21), border_radius=4)
+                self.text("当前槽位", (177, y + 52), 14, INK, center=True, bold=True)
+            if slot["corrupt"]:
+                self.text("文件损坏 · 可删除或覆盖", (246, y + 25), 19, RUST, bold=True)
+            elif not slot["exists"]:
+                self.text("空槽位", (246, y + 25), 19, MUTED_INK)
+            else:
+                mode = "双人" if slot["player_count"] == 2 else "单人"
+                stamp = (slot["saved_at"] or "保存时间未知")[:16]
+                self.text(f"{mode} · {slot['level_name']} · {stamp}", (246, y + 13), 17, INK, bold=True)
+                stats = f"得分 {slot['score']}   金币 {slot['coins']}   生命 {slot['lives']}"
+                self.text(stats, (246, y + 40), 16, MUTED_INK)
+            readable = slot["exists"] and not slot["corrupt"]
+            self.button("读取", (640, y + 17, 76, 35), f"load_slot:{number}", enabled=readable)
+            if can_save:
+                self.button("保存", (724, y + 17, 76, 35), f"save_slot:{number}", primary=active)
+            if slot["exists"]:
+                self.button("清空", (808, y + 17, 76, 35), f"delete_slot:{number}")
+        self.button("返回 / Esc", (406, 488, 212, 38), "back")
+
+    def leaderboard(self, players, entries):
+        self.overlay("排行榜", width=840, height=460)
+        self.mode_tabs(("双人合作榜", "单人冒险榜"), "board_mode", players)
+        if entries:
+            columns = (151, 238, 385, 515, 623, 743, 847)
+            pygame.draw.rect(self.screen, INK, (118, 231, 788, 34), border_radius=6)
+            for x, label in zip(columns, ("#", "得分", "进度", "金币", "击败/救援", "用时", "日期")):
+                self.text(label, (x, 248), 16, CREAM, center=True, bold=True)
+            for rank, entry in enumerate(entries, start=1):
+                y = 273 + (rank - 1) * 40
+                pygame.draw.rect(self.screen, SAND if rank % 2 else (255, 249, 226),
+                                 (118, y, 788, 36), border_radius=5)
+                level = LEVELS[entry["level"]].name.split(" / ", 1)[-1]
+                progress = f"通关 · {level}" if entry["won"] else level
+                stats = (rank, entry["score"], progress, entry["coins"],
+                         f"{entry['kills']} / {entry['rescues']}", format_elapsed(entry["elapsed"]), entry["date"][:10])
+                for x, value in zip(columns, stats):
+                    self.text(value, (x, y + 18), 16, INK, center=True, bold=x == columns[0])
+        else:
+            self.text("暂无记录，完成一局冒险后自动上榜", (512, 343), 22, MUTED_INK, center=True)
+        self.button("返回 / Esc", (406, 488, 212, 38), "back")
+
+    def modal(self, mode, world, last_rank=None):
         if mode == "help":
-            self.overlay("冒险指南", "跳得更远，记得在出发前保存")
+            self.overlay("冒险指南", height=440)
             for i, line in enumerate(("1P：AD / W 空格 / 左 Shift；2P：← → / ↑ / 右 Shift",
                                        "金色金币归 1P，蓝色金币归 2P；两人都到终点通关",
                                        "各踩同色踏板开闸门；单人踩金色踏板开门 8 秒",
                                        "被怪物击中倒地 8 秒，队友靠近按住 S / ↓ 救援 1.5 秒",
                                        "救援成功不扣命；超时扣命重生；掉坑直接重生",
-                                       "P 暂停 · F5 存档 · F9 读档 · F12 截图 · M 音效")):
-                self.text(line, (WIDTH // 2, 279 + i * 28), 16, INK, center=True)
-            self.button("知道了 / Esc", (362, 453, 300, 40), "back", True)
+                                       "P 暂停 · F5 存档 · F9 读档 · F12 截图 · M 音效",
+                                       "巡逻怪、跳跃怪、飞行怪 · 标题可选关或管理存档槽")):
+                self.text(line, (WIDTH // 2, 214 + i * 35), 17, INK, center=True)
+            self.button("知道了 / Esc", (362, 464, 300, 44), "back", True)
         elif mode == "paused":
-            self.overlay("休息一下", "进度已暂停 · 读档后也会先停在这里")
-            self.button("继续冒险 / P", (260, 290, 504, 48), "resume", True)
-            self.button("保存进度 / F5", (260, 355, 240, 48), "save")
-            self.button("读取存档 / F9", (524, 355, 240, 48), "load")
-            self.button("返回标题", (260, 425, 240, 48), "menu")
-            self.button("玩法说明", (524, 425, 240, 48), "help")
-        elif world.phase == "clear":
-            self.overlay("关卡完成！", f"{world.level.spec.name}   ·   当前得分 {world.score:06d}")
-            self.text("时间奖励已计入得分，准备迎接下一段旅程。", (512, 302), 20, INK, center=True)
-            label = "查看冒险成果 / Enter" if world.level.index == 2 else "前往下一关 / Enter"
-            self.button(label, (290, 355, 444, 54), "advance", True)
-            self.button("保存进度 / F5", (362, 435, 300, 40), "save")
-        elif world.phase in ("game_over", "victory"):
-            won = world.phase == "victory"
-            self.overlay("冒险成功！" if won else "再试一次吧", "三座世界都留下了你的足迹" if won else "每次起跳，都是新的开始")
-            self.text(f"得分 {world.score:06d}     金币 {world.coins:02d}", (512, 302), 25, (176, 80, 53), center=True, bold=True)
-            self.button("重新冒险 / Enter", (290, 355, 444, 54), "restart", True)
-            self.button("返回标题", (362, 435, 300, 40), "menu")
+            self.overlay("已暂停", height=370)
+            self.button("继续冒险 / P", (260, 236, 504, 48), "resume", True)
+            self.button("快速保存 / F5", (260, 304, 240, 48), "save")
+            self.button("快速读档 / F9", (524, 304, 240, 48), "load")
+            self.button("存档槽管理", (260, 374, 156, 48), "slots")
+            self.button("返回标题", (434, 374, 156, 48), "menu")
+            self.button("玩法说明", (608, 374, 156, 48), "help")
+        elif world.phase in ("clear", "victory", "game_over"):
+            self.match_result(world, last_rank)
+
+    def match_result(self, world, last_rank):
+        cleared = world.phase == "clear"
+        won = world.phase == "victory"
+        title = {"clear": "关卡完成！", "victory": "冒险成功！", "game_over": "再试一次吧"}[world.phase]
+        subtitle = world.level.spec.name
+        if cleared:
+            subtitle += "  ·  已计入时间奖励"
+        self.overlay(title, subtitle, width=640, height=440)
+        totals = (("总得分", f"{world.score:06d}"), ("总金币", world.coins),
+                  ("用时", format_elapsed(world.total_elapsed)))
+        for x, (label, value) in zip((336, 512, 688), totals):
+            self.text(label, (x, 229), 15, MUTED_INK, center=True)
+            self.text(value, (x, 257), 27, RUST, center=True, bold=True)
+        for index in range(world.player_count):
+            y = 283 + index * 39
+            pygame.draw.rect(self.screen, SAND, (246, y, 532, 34), border_radius=7)
+            pygame.draw.rect(self.screen, PLAYER_COLORS[index], (259, y + 5, 44, 24), border_radius=4)
+            self.text(f"{index + 1}P", (281, y + 17), 16, INK, center=True, bold=True)
+            values = f"金币 {world.player_coins[index]}   ·   击败 {world.player_kills[index]}"
+            if world.player_count == 2:
+                values += f"   ·   救援 {world.player_rescues[index]}"
+            self.text(f"{values}   ·   失误 {world.player_deaths[index]}", (321, y + 5), 17)
+        if won and world.player_count == 2:
+            self.text(self.partner_title(world), (512, 372), 17, RUST, center=True, bold=True)
+        if not cleared and last_rank and last_rank[0]:
+            pygame.draw.rect(self.screen, GOLD, (376, 389, 272, 31), border_radius=6)
+            self.screen.blit(self.trophy_icon, (394, 398))
+            self.text(f"登上排行榜第 {last_rank[1]} 名！", (525, 404), 18, INK, center=True, bold=True)
+        if cleared:
+            label = "查看冒险成果 / Enter" if world.level.index == len(LEVELS) - 1 else "前往下一关 / Enter"
+            self.button(label, (290, 436, 444, 42), "advance", True)
+            self.button("快速保存 / F5", (290, 487, 214, 35), "save")
+            self.button("存档槽管理", (520, 487, 214, 35), "slots")
+        else:
+            self.button("重新冒险 / Enter", (290, 436, 444, 42), "restart", True)
+            self.button("返回标题", (406, 487, 212, 35), "menu")
+
+    def partner_title(self, world):
+        for label, values in (("最佳救星", world.player_rescues), ("金币王", world.player_coins),
+                              ("踩怪王", world.player_kills)):
+            if values[0] != values[1]:
+                return f"{1 if values[0] > values[1] else 2}P · {label}"
+        return "1P + 2P · 默契搭档"
 
     def toast(self, message):
-        box = (232, 100, 560, 42)
+        box = (232, 548, 560, 38)
         self.panel(box, INK, border=None, radius=8)
-        self.text(message, (512, 121), 17, CREAM, center=True)
+        self.text(message, pygame.Rect(box).center, 17, CREAM, center=True)

@@ -4,10 +4,13 @@ from dataclasses import asdict
 
 import pygame
 
-from .config import DOWNED_SECONDS, GROUND, RESCUE_SECONDS
+from .config import DOWNED_SECONDS, GROUND, RESCUE_SECONDS, TILE
 from .entities import Enemy, Player
 from .levels import LEVELS, Level
 from .mechanics import CooperativeGate, can_rescue
+
+
+ENEMY_SCORES = {"walker": 200, "hopper": 250, "flyer": 300}
 
 
 class World:
@@ -16,18 +19,30 @@ class World:
             raise ValueError("只支持单人或双人模式")
         self.player_count = player_count
         self.player_coins = [0] * player_count
+        self.player_kills = [0] * player_count
+        self.player_rescues = [0] * player_count
+        self.player_deaths = [0] * player_count
+        self.total_elapsed = 0.0
         self.score = 0
         self.coins = 0
         self.lives = 3
         self.stage_score = 0
         self.stage_coins = 0
         self.events = []
+        self.fx_events = []
         self.enter_level(0)
 
     def enter_level(self, index):
         self.level = Level(index)
         self.players = [Player(x=80.0 + i * 40) for i in range(self.player_count)]
-        self.enemies = [Enemy(float(x * 32)) for x in self.level.spec.enemies]
+        self.enemies = [Enemy(float(x * TILE)) for x in self.level.spec.enemies]
+        for tile_x, kind, tile_y, span in self.level.spec.special_enemies:
+            x = float(tile_x * TILE)
+            y = GROUND - 28.0 if tile_y is None else float(tile_y * TILE)
+            self.enemies.append(Enemy(x, y=y, kind=kind, base_y=y,
+                                      patrol_min=(tile_x - span) * TILE if span else 0.0,
+                                      patrol_max=(tile_x + span) * TILE if span else 0.0))
+        self.fx_events.clear()
         self.collected = set()
         self.used_blocks = set()
         self.used_shields = set()
@@ -74,6 +89,7 @@ class World:
         self.downed[index] = DOWNED_SECONDS
         self.rescue_progress[index] = 0.0
         self.events.append("downed")
+        self.fx_events.append(("downed", *player.rect.center, index))
 
     def _update_rescues(self, dt, interactions):
         for index, timer in enumerate(self.downed):
@@ -89,7 +105,9 @@ class World:
                     self.downed[index] = 0.0
                     self.rescue_progress[index] = 0.0
                     target.invincible = 2.0
+                    self.player_rescues[helper_index] += 1
                     self.events.append("revive")
+                    self.fx_events.append(("revive", *target.rect.center, helper_index))
                     continue
             else:
                 self.rescue_progress[index] = 0.0
@@ -116,6 +134,7 @@ class World:
 
     def die(self, index=0):
         self.lives -= 1
+        self.player_deaths[index] += 1
         self.events.append("hurt")
         if self.lives <= 0:
             self.phase = "game_over"
@@ -136,6 +155,7 @@ class World:
         if self.phase != "playing":
             return
         self.elapsed += dt
+        self.total_elapsed += dt
         self.remaining = max(0.0, self.remaining - dt)
         if self.remaining <= 0:
             active = [i for i in range(self.player_count) if not self.finished[i]]
@@ -146,6 +166,7 @@ class World:
             return
         if self.gate.update(dt, self.players, self.downed, self.finished):
             self.events.append("gate")
+            self.fx_events.append(("gate", *self.gate.barrier.center, 0))
         solids = self.collision_solids
         for enemy in self.enemies:
             enemy.update(dt, solids)
@@ -170,6 +191,7 @@ class World:
                             and self.level.coin_owner(i, self.player_count) == index):
                         self.used_blocks.add(i)
                         self.add_coin(index)
+                        self.fx_events.append(("coin", block.centerx, block.top, index))
             box = player.rect
             for i, (x, y) in enumerate(self.level.coins):
                 if (i not in self.collected
@@ -177,12 +199,14 @@ class World:
                         and box.colliderect(pygame.Rect(x - 9, y - 12, 18, 24))):
                     self.collected.add(i)
                     self.add_coin(index)
+                    self.fx_events.append(("coin", x, y, index))
             for i, (x, y) in enumerate(self.level.shields):
                 if i not in self.used_shields and box.colliderect(pygame.Rect(x - 14, y - 14, 28, 28)):
                     self.used_shields.add(i)
                     player.shield = 12.0
                     self.score += 200
                     self.events.append("shield")
+                    self.fx_events.append(("shield", x, y, index))
             died = False
             for enemy in self.enemies:
                 if not enemy.alive or not box.colliderect(enemy.rect):
@@ -190,8 +214,10 @@ class World:
                 stomp = player.vy > 0 and previous_bottom <= enemy.rect.top + 10
                 if stomp or player.shield > 0:
                     enemy.alive = False
-                    self.score += 200
+                    self.score += ENEMY_SCORES[enemy.kind]
+                    self.player_kills[index] += 1
                     self.events.append("stomp")
+                    self.fx_events.append(("stomp", *enemy.rect.center, index))
                     if stomp:
                         player.vy = -340.0
                         player.y = float(enemy.rect.top - 32)
@@ -212,6 +238,7 @@ class World:
             if not self.checkpoints[index] and player.x >= self.level.checkpoint_x:
                 self.checkpoints[index] = True
                 self.events.append("checkpoint")
+                self.fx_events.append(("checkpoint", self.level.checkpoint_x, GROUND - 48, index))
             if player.x >= self.level.goal:
                 self.finished[index] = True
                 player.x = float(self.level.goal + index * 28)
@@ -229,9 +256,12 @@ class World:
             self.score += int(self.remaining) * 10 + 1000
             self.phase = "clear"
             self.events.append("clear")
+            self.fx_events.append(("clear", self.level.goal, GROUND - 80, 0))
 
     def snapshot(self):
-        return {"version": 3, "player_count": self.player_count,
+        return {"version": 4, "player_count": self.player_count,
+                "player_kills": list(self.player_kills), "player_rescues": list(self.player_rescues),
+                "player_deaths": list(self.player_deaths), "total_elapsed": self.total_elapsed,
                 "gate": {"opened": self.gate.opened, "remaining": self.gate.remaining},
                 "downed": list(self.downed), "rescue_progress": list(self.rescue_progress),
                 "player_coins": list(self.player_coins), "level": self.level.index, "score": self.score,

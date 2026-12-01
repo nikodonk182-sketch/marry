@@ -263,7 +263,8 @@ class AppTests(unittest.TestCase):
 
     def test_focus_loss_and_mouse_start(self):
         self.app.draw()
-        self.app.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(150, 390)))
+        pos = next(box.center for box, act in self.app.painter.buttons if act == "start_coop")
+        self.app.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos))
         self.assertEqual(self.app.mode, "playing")
         self.app.handle(pygame.event.Event(pygame.WINDOWFOCUSLOST))
         self.assertEqual(self.app.mode, "paused")

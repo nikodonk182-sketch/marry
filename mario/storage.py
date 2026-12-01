@@ -5,15 +5,20 @@ import math
 import os
 import tempfile
 from dataclasses import fields
+from datetime import datetime
 from pathlib import Path
 
-from .config import DOWNED_SECONDS, GATE_OPEN_SECONDS, RESCUE_SECONDS
+from .config import DOWNED_SECONDS, GATE_OPEN_SECONDS, HEIGHT, RESCUE_SECONDS, SAVE_PATH, SAVE_SLOTS
 from .entities import Enemy, Player
+from .levels import LEVELS
 from .world import World
 
 
 class SaveError(Exception):
     pass
+
+
+MAX_JSON_BYTES = 1024 * 1024
 
 
 def number(value, low, high, integer=False):
@@ -25,16 +30,19 @@ def number(value, low, high, integer=False):
 
 
 def restore(data):
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3, 4):
         raise SaveError("不支持此存档版本")
     try:
+        legacy = data["version"] < 4
+        if "saved_at" in data and not isinstance(data["saved_at"], str):
+            raise SaveError("存档时间格式错误")
         if data["version"] == 1:
             # Migrate original single-player saves without rewriting the file.
             data = dict(data)
             data.update(version=2, player_count=1, players=[data.pop("player")],
                         player_coins=[data["coins"]], checkpoints=[data.pop("checkpoint")],
                         finished=[data["phase"] == "clear"])
-        level = number(data["level"], 0, 2, True)
+        level = number(data["level"], 0, len(LEVELS) - 1, True)
         player_count = number(data["player_count"], 1, 2, True)
         world = World(player_count)
         world.enter_level(level)
@@ -54,6 +62,14 @@ def restore(data):
             raise SaveError("存档进度不一致")
         world.remaining = number(data["remaining"], 0, 180)
         world.elapsed = number(data["elapsed"], 0, 10000000)
+        world.total_elapsed = (world.elapsed if legacy else
+                               number(data["total_elapsed"], world.elapsed, 10000000))
+        if not legacy:
+            for key in ("player_kills", "player_rescues", "player_deaths"):
+                values = data[key]
+                if not isinstance(values, list) or len(values) != player_count:
+                    raise SaveError("个人统计数据不完整")
+                setattr(world, key, [number(v, 0, 1000000, True) for v in values])
         if data["phase"] not in ("playing", "clear"):
             raise SaveError("存档状态错误")
         world.phase = data["phase"]
@@ -109,16 +125,29 @@ def restore(data):
             raise SaveError("机关计时状态不一致")
         world.gate.opened, world.gate.remaining = gate["opened"], timer
         enemies = data["enemies"]
-        if not isinstance(enemies, list) or len(enemies) != len(world.enemies):
+        if not isinstance(enemies, list):
             raise SaveError("敌人数据不完整")
+        walker_only = legacy and len(enemies) == len(world.level.spec.enemies)
+        if not walker_only and len(enemies) != len(world.enemies):
+            raise SaveError("敌人数据不完整")
+        enemy_fields = {"x", "y", "vx", "alive"} if walker_only else {f.name for f in fields(Enemy)}
         for i, enemy in enumerate(enemies):
-            if not isinstance(enemy, dict) or set(enemy) != {"x", "y", "vx", "alive"}:
+            if not isinstance(enemy, dict) or set(enemy) != enemy_fields:
                 raise SaveError("敌人格式错误")
             number(enemy["x"], 0, world.level.width)
-            number(enemy["y"], 0, 640)
+            number(enemy["y"], 0, HEIGHT)
             number(enemy["vx"], -60, 60)
             if type(enemy["alive"]) is not bool:
                 raise SaveError("敌人状态错误")
+            if not walker_only:
+                if enemy["kind"] not in ("walker", "hopper", "flyer"):
+                    raise SaveError("敌人类型错误")
+                number(enemy["vy"], -420, 780)
+                number(enemy["base_y"], 0, HEIGHT)
+                number(enemy["phase"], 0, 30000000)
+                number(enemy["jump_timer"], 0, 1.8)
+                patrol_min = number(enemy["patrol_min"], 0, world.level.width)
+                number(enemy["patrol_max"], patrol_min, world.level.width)
             world.enemies[i] = Enemy(**enemy)
         for key, count in (("collected", len(world.level.coins)),
                            ("used_blocks", len(world.level.blocks)),
@@ -136,39 +165,98 @@ def restore(data):
         raise SaveError("存档损坏或缺少字段") from exc
 
 
+def _write_json(path, data):
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.stem}-", suffix=".tmp", delete=False) as f:
+            temporary = f.name
+            json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _read_json(path):
+    with path.open("rb") as f:
+        data = f.read(MAX_JSON_BYTES + 1)
+    if len(data) > MAX_JSON_BYTES:
+        raise SaveError("存档文件过大")
+    return json.loads(data.decode("utf-8"))
+
+
 class SaveStore:
     def __init__(self, path):
         self.path = Path(path)
 
     def save(self, world):
-        temporary = None
+        self._save(world.snapshot())
+
+    def _save(self, data):
+        restore(data)
         try:
-            data = world.snapshot()
-            restore(data)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
-                                             prefix=".slot-", suffix=".tmp", delete=False) as f:
-                temporary = f.name
-                json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, self.path)
+            _write_json(self.path, data)
         except (OSError, ValueError) as exc:
             raise SaveError("无法写入存档，请检查目录权限") from exc
-        finally:
-            if temporary and os.path.exists(temporary):
-                try:
-                    os.unlink(temporary)
-                except OSError:
-                    pass
 
     def load(self):
         try:
-            if self.path.stat().st_size > 1024 * 1024:
-                raise SaveError("存档文件过大")
-            with self.path.open(encoding="utf-8") as f:
-                return restore(json.load(f))
+            return restore(_read_json(self.path))
         except FileNotFoundError as exc:
             raise SaveError("还没有存档，开始冒险后按 F5 保存") from exc
         except (OSError, ValueError, RecursionError) as exc:
             raise SaveError("无法读取存档，文件可能已损坏") from exc
+
+
+class MultiSlotStore:
+    def __init__(self, primary_path=SAVE_PATH, slots=SAVE_SLOTS):
+        if type(slots) is not int or slots < 1:
+            raise ValueError("存档槽数量无效")
+        self.primary_path = Path(primary_path)
+        self.slots = slots
+
+    def slot_path(self, slot):
+        if type(slot) is not int or not 1 <= slot <= self.slots:
+            raise ValueError("存档槽编号无效")
+        return self.primary_path if slot == 1 else self.primary_path.with_name(f"slot{slot}.json")
+
+    def save(self, slot, world):
+        store = SaveStore(self.slot_path(slot))
+        data = world.snapshot()
+        data["saved_at"] = datetime.now().isoformat(sep=" ", timespec="minutes")
+        store._save(data)
+
+    def load(self, slot):
+        return SaveStore(self.slot_path(slot)).load()
+
+    def delete(self, slot):
+        path = self.slot_path(slot)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise SaveError("无法删除存档，请检查目录权限") from exc
+
+    def summary(self, slot):
+        path = self.slot_path(slot)
+        summary = dict(slot=slot, exists=False, corrupt=False, level=None, level_name=None,
+                       player_count=None, score=None, coins=None, lives=None, phase=None, saved_at=None)
+        try:
+            data = _read_json(path)
+            world = restore(data)
+        except FileNotFoundError:
+            return summary
+        except (SaveError, OSError, ValueError, RecursionError):
+            return dict(summary, exists=True, corrupt=True)
+        return dict(summary, exists=True, level=world.level.index, level_name=world.level.spec.name,
+                    player_count=world.player_count, score=world.score, coins=world.coins,
+                    lives=world.lives, phase=world.phase, saved_at=data.get("saved_at"))
+
+    def summaries(self):
+        return [self.summary(slot) for slot in range(1, self.slots + 1)]
