@@ -4,7 +4,7 @@ import math
 
 import pygame
 
-from .config import CREAM, GOLD, GROUND, HEIGHT, INK, PLAYER_COLORS, TILE, WIDTH
+from .config import CREAM, GOLD, GROUND, HEIGHT, INK, PLAYER_COLORS, RESCUE_SECONDS, TILE, WIDTH
 
 MARIO = (
     "....RRRRR...", "...RRRRRRRR.", "...HHHSSK...", "..HSHSSSKSS.",
@@ -151,6 +151,7 @@ class Painter:
                 for y in range(solid.top, solid.bottom, TILE):
                     box = pygame.Rect(x - camera, y, TILE, TILE)
                     self.tile(box, platform=solid.top != GROUND or y > GROUND)
+        self.mechanism(world, camera)
         for i, block in enumerate(world.level.blocks):
             box = block.move(-camera, 0)
             used = i in world.used_blocks
@@ -194,11 +195,52 @@ class Painter:
             if not p.invincible or int(t * 12) % 2 == 0:
                 hero = self.heroes[index]
                 image = hero if p.facing > 0 else pygame.transform.flip(hero, True, False)
-                self.screen.blit(image, (round(p.x - camera), round(p.y)))
+                if world.downed[index]:
+                    image = pygame.transform.rotate(image, 90)
+                    self.screen.blit(image, (round(p.x - camera - 4), round(p.y + 8)))
+                else:
+                    self.screen.blit(image, (round(p.x - camera), round(p.y)))
             if world.player_count == 2:
-                label = pygame.Rect(round(p.x - camera - 3), round(p.y - 23), 30, 18)
+                downed = world.downed[index]
+                label_y = p.y - (44 + index * 20 if downed else 23)
+                label = pygame.Rect(round(p.x - camera - (43 if downed else 3)), round(label_y),
+                                    110 if downed else 30, 18)
                 pygame.draw.rect(self.screen, INK, label, border_radius=4)
-                self.text(f"{index + 1}P", label.center, 12, PLAYER_COLORS[index], center=True, bold=True)
+                text = f"{index + 1}P 倒地 {downed:.1f}s" if downed else f"{index + 1}P"
+                self.text(text, label.center, 12, (255, 145, 128) if downed else PLAYER_COLORS[index], center=True, bold=True)
+                if downed:
+                    bar = pygame.Rect(round(p.x - camera - 14), round(p.y - 2), 52, 5)
+                    pygame.draw.rect(self.screen, INK, bar)
+                    pygame.draw.rect(self.screen, (115, 232, 173),
+                                     (bar.x, bar.y, int(bar.width * world.rescue_progress[index] / RESCUE_SECONDS), bar.height))
+
+    def mechanism(self, world, camera):
+        gate = world.gate
+        pressed = gate.pressed(world.players, world.downed, world.finished)
+        for index, active in enumerate(pressed):
+            pad = gate.pads[index].move(-camera, 0)
+            color = PLAYER_COLORS[index]
+            pygame.draw.rect(self.screen, INK, (pad.x - 3, pad.y - 4, pad.width + 6, 10))
+            pygame.draw.rect(self.screen, color if active else (97, 122, 128),
+                             (pad.x, pad.y - (0 if active else 4), pad.width, 6))
+            pygame.draw.rect(self.screen, INK, (pad.centerx - 36, GROUND + 14, 72, 20), border_radius=4)
+            self.text(f"{index + 1}P 踏板", (pad.centerx, GROUND + 24), 12, color, center=True)
+        door = gate.barrier.move(-camera, 0)
+        pygame.draw.rect(self.screen, INK, (door.x - 4, door.y, door.width + 8, door.height), 3)
+        if not gate.opened:
+            pygame.draw.rect(self.screen, (70, 92, 108), door)
+            for y in range(door.top + 8, door.bottom, 28):
+                pygame.draw.rect(self.screen, GOLD, (door.x + 3, y, door.width - 6, 7))
+            for index, char in enumerate("协作门"):
+                self.text(char, (door.centerx, 300 + index * 24), 18, CREAM, center=True, bold=True)
+        else:
+            pygame.draw.rect(self.screen, (115, 232, 173), (door.x + 4, door.top, door.width - 8, 8))
+
+    def gate_hint(self, world):
+        if world.gate.opened:
+            return "协作门：已开启" if world.player_count == 2 else f"闸门：{world.gate.remaining:.1f}s"
+        pressed = world.gate.pressed(world.players, world.downed, world.finished)
+        return f"协作门：{sum(pressed)}/2 踏板" if world.player_count == 2 else "踩金色踏板开门 8 秒"
 
     def hud(self, world, muted, show_player_hints=True):
         self.panel((24, 18, WIDTH - 48, 72), INK, border=None, radius=12)
@@ -223,17 +265,22 @@ class Painter:
             for index, player in enumerate(world.players):
                 x = 24 + index * (WIDTH // 2)
                 self.panel((x, 102, 440, 34), INK, border=None, radius=6)
-                label = "已到终点 · 等待队友" if world.finished[index] else ("A D 移动 / W 或空格跳" if index == 0 else "← → 移动 / ↑ 跳跃")
+                label = "已到终点 · 等待队友" if world.finished[index] else ("AD / W 空格跳 / S 救援" if index == 0 else "← → / ↑ 跳 / ↓ 救援")
+                if world.downed[index]:
+                    label = f"倒地 {world.downed[index]:.1f}s · 等待队友救援"
                 self.text(f"{index + 1}P  {label}", (x + 12, 108), 15, PLAYER_COLORS[index])
+                self.text(self.gate_hint(world), (x + 12, 143), 14, INK, bold=True)
                 if player.shield > 0:
-                    self.text(f"护盾 {player.shield:.1f}s", (x + 12, 143), 16, INK, bold=True)
+                    self.text(f"护盾 {player.shield:.1f}s", (x + 245, 143), 14, INK, bold=True)
         elif world.player.shield > 0:
             self.panel((28, 102, 180, 34), INK, border=None, radius=6)
             self.text(f"护盾  {world.player.shield:04.1f}s", (42, 106), 17, (148, 248, 225))
+        if world.player_count == 1 and show_player_hints:
+            self.text(self.gate_hint(world), (28, 148), 17, INK, bold=True)
         pygame.draw.rect(self.screen, INK, (0, HEIGHT - 46, WIDTH, 46))
         if world.player_count == 2:
-            self.text("1P：A D / W 空格 / 左 Shift     2P：← → / ↑ / 右 Shift     同色金币专属拾取", (26, HEIGHT - 43), 14, CREAM)
-            self.text("P / Esc 暂停    F5 存档    F9 读档    F12 截图    M 音效    两人均到终点后通关", (26, HEIGHT - 22), 13, GOLD)
+            self.text("1P：AD / W 空格 / 左 Shift / S 救援     2P：← → / ↑ / 右 Shift / ↓ 救援", (26, HEIGHT - 43), 14, CREAM)
+            self.text("同色踏板共同开门 · 救援需靠近并按住 1.5 秒    P 暂停   F5 存档   F9 读档   F12 截图   M 音效", (26, HEIGHT - 22), 13, GOLD)
         else:
             self.text("← → / AD 移动    空格 二段跳    Shift 奔跑    P 暂停", (26, HEIGHT - 32), 15, CREAM)
             self.text("F5 存档   F9 读档   F12 截图   M 音效", (650, HEIGHT - 32), 15, GOLD)
@@ -259,7 +306,7 @@ class Painter:
         self.button("退出游戏", (422, 438, 156, 40), "quit")
         self.panel((715, 137, 252, 106), INK, border=None, radius=10)
         self.text("2 位玩家 · 3 个世界", (841, 165), 20, GOLD, center=True, bold=True)
-        self.text("独立分屏 / 专属金币 / 合作闯关", (841, 205), 14, CREAM, center=True)
+        self.text("协作机关 / 队友救援 / 专属金币", (841, 205), 14, CREAM, center=True)
         self.screen.blit(self.large_hero, (748, GROUND - 80))
         self.screen.blit(self.large_hero2, (824, GROUND - 80))
         self.flag(934, GROUND, True)
@@ -275,12 +322,13 @@ class Painter:
     def modal(self, mode, world):
         if mode == "help":
             self.overlay("冒险指南", "跳得更远，记得在出发前保存")
-            for i, line in enumerate(("1P：AD 移动，W / 空格二段跳，左 Shift 奔跑",
-                                       "2P：← → 移动，↑ 二段跳，右 Shift 奔跑",
-                                       "金色金币归 1P，蓝色金币归 2P，问号砖块也同色",
-                                       "两人都到终点后通关；生命共享，检查点各自激活",
-                                       "F5 存档 · F9 读档 · F12 截图 · 单人可用两套键")):
-                self.text(line, (WIDTH // 2, 288 + i * 30), 17, INK, center=True)
+            for i, line in enumerate(("1P：AD / W 空格 / 左 Shift；2P：← → / ↑ / 右 Shift",
+                                       "金色金币归 1P，蓝色金币归 2P；两人都到终点通关",
+                                       "各踩同色踏板开闸门；单人踩金色踏板开门 8 秒",
+                                       "被怪物击中倒地 8 秒，队友靠近按住 S / ↓ 救援 1.5 秒",
+                                       "救援成功不扣命；超时扣命重生；掉坑直接重生",
+                                       "P 暂停 · F5 存档 · F9 读档 · F12 截图 · M 音效")):
+                self.text(line, (WIDTH // 2, 279 + i * 28), 16, INK, center=True)
             self.button("知道了 / Esc", (362, 453, 300, 40), "back", True)
         elif mode == "paused":
             self.overlay("休息一下", "进度已暂停 · 读档后也会先停在这里")

@@ -75,3 +75,6 @@ class Level:
                 if not any(a <= x < b for a, b in self.spec.gaps):
                     self.coins.append((float(x * TILE + 16), GROUND - 24.0))
         self.shields = [(x * TILE + 16.0, GROUND - 32.0) for x in self.spec.shields]
+        self.gate_rect = pygame.Rect(18 * TILE, 96, TILE, GROUND - 96)
+        self.switches = (pygame.Rect(6 * TILE, GROUND - 6, 40, 6),
+                         pygame.Rect(10 * TILE, GROUND - 6, 40, 6))

@@ -125,6 +125,15 @@ class CoopTests(unittest.TestCase):
                 self.world.enter_level(level)
                 for enemy in self.world.enemies:
                     enemy.alive = False
+                # Approach each color's pressure plate using real movement,
+                # stopping 1P there while 2P travels to the farther plate.
+                for _ in range(240):
+                    directions = [int(p.x < pad.centerx - 12)
+                                  for p, pad in zip(self.world.players, self.world.gate.pads)]
+                    self.world.update(STEP, directions[0], False, directions[1], False)
+                    if self.world.gate.opened:
+                        break
+                self.assertTrue(self.world.gate.opened)
                 for _ in range(120 * 60):
                     for index, p in enumerate(self.world.players):
                         near_gap = any(a * 32 - 75 < p.x < b * 32 for a, b in self.world.level.spec.gaps)
@@ -181,9 +190,13 @@ class CoopStorageTests(unittest.TestCase):
                 old["version"] = 1
                 old["player"] = old.pop("players")[0]
                 old["checkpoint"] = old.pop("checkpoints")[0]
-                for key in ("player_count", "player_coins", "finished"):
+                for key in ("player_count", "player_coins", "finished", "gate", "downed", "rescue_progress"):
                     old.pop(key)
-                self.assertEqual(restore(old).snapshot(), world.snapshot())
+                loaded = restore(old)
+                expected = world.snapshot()
+                if clear:
+                    expected["gate"] = {"opened": True, "remaining": 8.0}
+                self.assertEqual(loaded.snapshot(), expected)
 
     def test_invalid_coop_fields_are_rejected(self):
         changes = (("player_count", True), ("player_count", 3), ("players", []),

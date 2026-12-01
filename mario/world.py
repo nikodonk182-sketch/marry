@@ -4,9 +4,10 @@ from dataclasses import asdict
 
 import pygame
 
-from .config import GROUND
+from .config import DOWNED_SECONDS, GROUND, RESCUE_SECONDS
 from .entities import Enemy, Player
 from .levels import LEVELS, Level
+from .mechanics import CooperativeGate, can_rescue
 
 
 class World:
@@ -32,6 +33,9 @@ class World:
         self.used_shields = set()
         self.checkpoints = [False] * self.player_count
         self.finished = [False] * self.player_count
+        self.downed = [0.0] * self.player_count
+        self.rescue_progress = [0.0] * self.player_count
+        self.gate = CooperativeGate(self.level.gate_rect, self.level.switches)
         self.remaining = 180.0
         self.elapsed = 0.0
         self.phase = "playing"
@@ -51,8 +55,49 @@ class World:
         self.checkpoints[0] = value
 
     def jump(self, index=0):
-        if not self.finished[index]:
+        if not self.finished[index] and not self.downed[index]:
             self.players[index].jump_buffer = 0.12
+
+    @property
+    def collision_solids(self):
+        if self.gate.opened:
+            return self.level.solids
+        return self.level.solids + [self.gate.barrier]
+
+    def knock_down(self, index):
+        if self.player_count == 1:
+            self.die(index)
+            return
+        player = self.players[index]
+        player.vx = 0.0
+        player.jump_buffer = 0.0
+        self.downed[index] = DOWNED_SECONDS
+        self.rescue_progress[index] = 0.0
+        self.events.append("downed")
+
+    def _update_rescues(self, dt, interactions):
+        for index, timer in enumerate(self.downed):
+            if not timer:
+                continue
+            helper_index = 1 - index
+            helper = self.players[helper_index]
+            target = self.players[index]
+            if (interactions[helper_index] and not self.downed[helper_index]
+                    and can_rescue(helper, target, self.collision_solids)):
+                self.rescue_progress[index] += dt
+                if self.rescue_progress[index] + 1e-9 >= RESCUE_SECONDS:
+                    self.downed[index] = 0.0
+                    self.rescue_progress[index] = 0.0
+                    target.invincible = 2.0
+                    self.events.append("revive")
+                    continue
+            else:
+                self.rescue_progress[index] = 0.0
+            self.downed[index] = max(0.0, timer - dt)
+            if self.downed[index] <= 1e-9:
+                self.die(index)
+                if self.phase == "game_over":
+                    return
 
     def add_coin(self, index=0):
         self.player_coins[index] += 1
@@ -66,6 +111,8 @@ class World:
     def _respawn(self, index):
         spawn_x = self.level.checkpoint_x if self.checkpoints[index] else 80 + index * 40
         self.players[index] = Player(x=float(spawn_x), invincible=2.0)
+        self.downed[index] = 0.0
+        self.rescue_progress[index] = 0.0
 
     def die(self, index=0):
         self.lives -= 1
@@ -84,7 +131,8 @@ class World:
         else:
             self.enter_level(self.level.index + 1)
 
-    def update(self, dt, direction=0, running=False, direction2=0, running2=False):
+    def update(self, dt, direction=0, running=False, direction2=0, running2=False,
+               rescue1=False, rescue2=False):
         if self.phase != "playing":
             return
         self.elapsed += dt
@@ -96,16 +144,26 @@ class World:
                 for index in active[1:]:
                     self._respawn(index)
             return
+        if self.gate.update(dt, self.players, self.downed, self.finished):
+            self.events.append("gate")
+        solids = self.collision_solids
         for enemy in self.enemies:
-            enemy.update(dt, self.level.solids)
+            enemy.update(dt, solids)
 
         controls = ((direction, running), (direction2, running2))
         for index, player in enumerate(self.players):
             if self.finished[index]:
                 continue
+            if self.downed[index]:
+                player.update(dt, 0, False, solids, self.level.width)
+                if player.y > 700:
+                    self.die(index)
+                    if self.phase == "game_over":
+                        return
+                continue
             previous_bottom = player.rect.bottom
             direction_i, running_i = controls[index]
-            hit = player.update(dt, direction_i, running_i, self.level.solids, self.level.width)
+            hit = player.update(dt, direction_i, running_i, solids, self.level.width)
             if hit is not None:
                 for i, block in enumerate(self.level.blocks):
                     if (hit is block and i not in self.used_blocks
@@ -139,7 +197,7 @@ class World:
                         player.y = float(enemy.rect.top - 32)
                         player.jumps = 1
                 elif player.invincible <= 0:
-                    self.die(index)
+                    self.knock_down(index)
                     died = True
                     break
             if self.phase == "game_over":
@@ -163,13 +221,19 @@ class World:
                 player.jumps = 0
                 player.jump_buffer = 0.0
                 self.events.append("finish")
+        if self.player_count == 2:
+            self._update_rescues(dt, (rescue1, rescue2))
+            if self.phase == "game_over":
+                return
         if all(self.finished):
             self.score += int(self.remaining) * 10 + 1000
             self.phase = "clear"
             self.events.append("clear")
 
     def snapshot(self):
-        return {"version": 2, "player_count": self.player_count,
+        return {"version": 3, "player_count": self.player_count,
+                "gate": {"opened": self.gate.opened, "remaining": self.gate.remaining},
+                "downed": list(self.downed), "rescue_progress": list(self.rescue_progress),
                 "player_coins": list(self.player_coins), "level": self.level.index, "score": self.score,
                 "coins": self.coins, "lives": self.lives, "stage_score": self.stage_score,
                 "stage_coins": self.stage_coins, "remaining": self.remaining,

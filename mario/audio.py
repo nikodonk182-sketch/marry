@@ -19,7 +19,9 @@ class Audio:
             for name, notes in {"coin": (880, 1320), "stomp": (180, 120),
                                 "shield": (440, 660, 880), "hurt": (220, 165, 110),
                                 "checkpoint": (523, 659, 784), "life": (660, 880, 1100),
-                                "clear": (523, 659, 784, 1046), "jump": (370, 500)}.items():
+                                "clear": (523, 659, 784, 1046), "jump": (370, 500),
+                                "gate": (392, 523, 784), "downed": (294, 220, 147),
+                                "revive": (440, 587, 880)}.items():
                 samples = array("h")
                 for note in notes:
                     count = int(rate * .065)

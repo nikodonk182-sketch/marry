@@ -7,6 +7,7 @@ import tempfile
 from dataclasses import fields
 from pathlib import Path
 
+from .config import DOWNED_SECONDS, GATE_OPEN_SECONDS, RESCUE_SECONDS
 from .entities import Enemy, Player
 from .world import World
 
@@ -24,7 +25,7 @@ def number(value, low, high, integer=False):
 
 
 def restore(data):
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3):
         raise SaveError("不支持此存档版本")
     try:
         if data["version"] == 1:
@@ -37,6 +38,14 @@ def restore(data):
         player_count = number(data["player_count"], 1, 2, True)
         world = World(player_count)
         world.enter_level(level)
+        if data["version"] < 3:
+            # A teammate may already be beyond the new gate in an older save.
+            # Unlock it in that case so migration cannot strand either player.
+            beyond = any(p["x"] + 24 > world.gate.barrier.left for p in data["players"])
+            data = dict(data, version=3, downed=[0.0] * player_count,
+                        rescue_progress=[0.0] * player_count,
+                        gate={"opened": beyond,
+                              "remaining": GATE_OPEN_SECONDS if beyond and player_count == 1 else 0.0})
         for key, low, high in (("score", 0, 100000000), ("coins", 0, 1000000),
                                ("lives", 1, 9), ("stage_score", 0, 100000000),
                                ("stage_coins", 0, 1000000)):
@@ -81,6 +90,24 @@ def restore(data):
             if world.finished[index] and p["x"] < world.level.goal:
                 raise SaveError("终点位置与状态不一致")
             world.players[index] = Player(**p)
+        for key, maximum in (("downed", DOWNED_SECONDS), ("rescue_progress", RESCUE_SECONDS)):
+            values = data[key]
+            if not isinstance(values, list) or len(values) != player_count:
+                raise SaveError("救援数据不完整")
+            for value in values:
+                number(value, 0, maximum)
+            setattr(world, key, list(values))
+        for index, timer in enumerate(world.downed):
+            progress = world.rescue_progress[index]
+            if (timer and (player_count == 1 or world.finished[index])) or (not timer and progress):
+                raise SaveError("倒地与救援状态不一致")
+        gate = data["gate"]
+        if not isinstance(gate, dict) or set(gate) != {"opened", "remaining"} or type(gate["opened"]) is not bool:
+            raise SaveError("机关数据错误")
+        timer = number(gate["remaining"], 0, GATE_OPEN_SECONDS)
+        if (player_count == 2 and timer != 0) or (player_count == 1 and gate["opened"] != (timer > 0)):
+            raise SaveError("机关计时状态不一致")
+        world.gate.opened, world.gate.remaining = gate["opened"], timer
         enemies = data["enemies"]
         if not isinstance(enemies, list) or len(enemies) != len(world.enemies):
             raise SaveError("敌人数据不完整")

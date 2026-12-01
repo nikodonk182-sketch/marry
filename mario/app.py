@@ -121,17 +121,19 @@ class GameApp:
             elif key in (pygame.K_SPACE, pygame.K_w, pygame.K_UP):
                 if self.mode == "playing" and self.world.phase == "playing":
                     index = 1 if self.world.player_count == 2 and key == pygame.K_UP else 0
-                    if self.world.players[index].jumps < 2 and not self.world.finished[index]:
+                    if (self.world.players[index].jumps < 2 and not self.world.finished[index]
+                            and not self.world.downed[index]):
                         self.audio.play("jump")
                     self.world.jump(index)
 
-    def tick(self, dt, direction=0, running=False, direction2=0, running2=False):
+    def tick(self, dt, direction=0, running=False, direction2=0, running2=False,
+             rescue1=False, rescue2=False):
         if self.mode != "playing" or self.world.phase != "playing":
             self.accumulator = 0.0
             return
         self.accumulator += min(dt, .1)
         while self.accumulator >= STEP:
-            self.world.update(STEP, direction, running, direction2, running2)
+            self.world.update(STEP, direction, running, direction2, running2, rescue1, rescue2)
             self.accumulator -= STEP
         for name in self.world.events:
             self.audio.play(name)
@@ -143,6 +145,12 @@ class GameApp:
                 self.notify("收集 30 枚金币 · 额外生命 +1")
             elif name == "finish" and self.world.phase == "playing":
                 self.notify("一位玩家已到终点 · 等待队友到达后通关")
+            elif name == "gate":
+                self.notify("协作闸门已永久开启！" if self.world.player_count == 2 else "闸门开启 8 秒 · 快速通过！")
+            elif name == "downed":
+                self.notify("队友倒地！靠近后按住 S（1P）或 ↓（2P）救援")
+            elif name == "revive":
+                self.notify("救援成功！未扣生命，并获得 2 秒保护")
         self.world.events.clear()
 
     def draw(self):
@@ -192,6 +200,9 @@ class GameApp:
         return (int(keys[pygame.K_RIGHT] or keys[pygame.K_d]) - int(keys[pygame.K_LEFT] or keys[pygame.K_a]),
                 keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT], 0, False)
 
+    def rescue_controls(self, keys):
+        return (bool(keys[pygame.K_s]), bool(keys[pygame.K_DOWN]))
+
     def run(self, frame_limit=0, screenshot=None):
         frames = 0
         try:
@@ -200,7 +211,7 @@ class GameApp:
                 for event in pygame.event.get():
                     self.handle(event)
                 keys = pygame.key.get_pressed()
-                self.tick(dt, *self.controls(keys))
+                self.tick(dt, *self.controls(keys), *self.rescue_controls(keys))
                 self.draw()
                 if self.pending_shot:
                     self.screenshot(self.pending_shot)
